@@ -1,6 +1,14 @@
 # Real Pin
 
-Makes a pinned tab's pin actually mean something for the keyboard.
+Makes a pinned tab's pin actually mean something — plus a compact pinned-tab strip and Chrome-style tab groups.
+
+Three independent features for Obsidian's tab bar, each toggled on its own:
+
+- **Pin protection** (on by default) — a close hotkey or command can't quietly lose a pinned tab.
+- **Compact pinned tabs** (off by default) — pinned tabs shrink to icon-only, so a row of them reads as a compact icon strip. Pure CSS.
+- **Tab groups** (off by default) — organize tabs into named, colored, collapsible groups inside the single tab bar, and save groups to reopen later.
+
+## Pin protection
 
 Obsidian lets you pin a tab, but pinning doesn't stop the **Close current tab** command (`Cmd+W` / `Ctrl+W` by default) from closing it — one stray keystroke and the tab is gone. **Real Pin** intercepts that command: when the active tab is pinned, it pops a confirmation dialog instead of closing immediately. Confirm to close, cancel (or `Esc`) to keep it.
 
@@ -11,7 +19,7 @@ Because it hooks the command rather than a specific key, it works no matter whic
 **Confirm before closing a pinned tab** (default: on)
 
 - **On** — closing a pinned tab via a hotkey/command pops the confirmation dialog. Confirm to close, cancel (or `Esc`) to keep it.
-- **Off** — closing a pinned tab that way is blocked entirely: no dialog, the tab never closes. Unpin it first to close it by keyboard.
+- **Off** — closing a pinned tab that way is blocked silently: the hotkey does nothing, no dialog appears, and the tab never closes. Unpin it first to close it by keyboard.
 
 The toggle takes effect immediately — no reload needed.
 
@@ -46,8 +54,8 @@ Because Obsidian has no grouping API for the tab bar, this tags tab headers and 
 
 - ✅ `Cmd+W` / `Ctrl+W` and any custom hotkey bound to **Close current tab**
 - ✅ Running **Close current tab** from the command palette
-- ❌ Middle-click or right-click → **Close** on a tab (these bypass the command — by design)
-- ❌ **Close others** / **Close tab group**
+- ✅ **Close others** / **Close this tab group** — Obsidian already skips pinned tabs in these, so they close only the unpinned ones. Real Pin doesn't need to intervene.
+- ❌ Middle-click or right-click → **Close** on a tab, and the tab's **×** button (these bypass the command, so a pinned tab does close)
 
 ## Install (manual)
 
