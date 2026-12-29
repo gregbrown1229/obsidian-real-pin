@@ -251,7 +251,8 @@ export class TabGroupController {
 	 * the group's run so the group stays a contiguous block.
 	 */
 	addLeafToGroup(leafId: string, groupId: string): void {
-		// First: unpinning can reconcile, which replaces the group objects.
+		if (!this.groups.some((x) => x.id === groupId)) return;
+		// Before the lookup: unpinning can reconcile, which replaces the group objects.
 		this.unpinForGrouping(leafId);
 		const g = this.groups.find((x) => x.id === groupId);
 		if (!g) return;
@@ -401,6 +402,7 @@ export class TabGroupController {
 		const existing = saved.find((s) => s.linkedLiveGroupId === g.id);
 		if (existing) {
 			existing.members = members;
+			existing.membersLocked = false;
 			existing.name = g.name;
 			existing.color = g.color;
 			existing.updatedAt = now;
@@ -458,6 +460,12 @@ export class TabGroupController {
 			}
 		}
 
+		// Pinned tabs can't be grouped while "Keep pinned tabs first" is on, so
+		// they open unpinned; lock the saved copy so it still remembers the pins.
+		const { enableTabGroups, pinnedTabsFirst } = this.plugin.settings;
+		const dropPins = enableTabGroups && pinnedTabsFirst;
+		saved.membersLocked = dropPins && saved.members.some((m) => m.pinned);
+
 		const newIds: string[] = [];
 		for (const member of saved.members) {
 			let leaf: WorkspaceLeaf;
@@ -471,10 +479,7 @@ export class TabGroupController {
 				type: member.viewState.type,
 				state: member.viewState.state,
 			});
-			// Pinned tabs can't be grouped while "Keep pinned tabs first" is on.
-			if (member.pinned && !this.plugin.settings.pinnedTabsFirst) {
-				leaf.setPinned(true);
-			}
+			if (member.pinned && !dropPins) leaf.setPinned(true);
 			newIds.push(id(leaf));
 		}
 		if (newIds.length === 0) return;
@@ -553,6 +558,7 @@ export class TabGroupController {
 		const members = this.snapshotMembers(live);
 		if (members.length === 0) return;
 		s.members = members;
+		s.membersLocked = false;
 		s.name = live.name;
 		s.color = live.color;
 		s.updatedAt = Date.now();
@@ -698,15 +704,34 @@ export class TabGroupController {
 			if (!s.linkedLiveGroupId) continue;
 			const live = this.groups.find((g) => g.id === s.linkedLiveGroupId);
 			if (!live) continue;
-			const members = this.snapshotMembers(live);
-			if (members.length === 0) continue;
-			s.members = members;
+			if (!s.membersLocked) {
+				const members = this.snapshotMembers(live);
+				if (members.length === 0) continue;
+				s.members = members;
+			}
 			s.name = live.name;
 			s.color = live.color;
 			s.updatedAt = Date.now();
 			changed = true;
 		}
 		return changed;
+	}
+
+	/**
+	 * "Keep pinned tabs first" is about to ungroup some of `group`'s tabs. That's
+	 * the setting's doing, not an edit to the group, so take one last snapshot of
+	 * the whole group into its linked saved entry and stop syncing members there.
+	 */
+	private lockSavedMembers(group: TabGroup): void {
+		const saved = this.plugin.getSavedGroups();
+		const s = saved.find((x) => x.linkedLiveGroupId === group.id);
+		if (!s || s.membersLocked) return;
+		const members = this.snapshotMembers(group);
+		if (members.length > 0) s.members = members;
+		s.membersLocked = true;
+		s.updatedAt = Date.now();
+		void this.plugin.saveSavedGroups(saved);
+		this.refreshSavedView();
 	}
 
 	private reconcile(): void {
@@ -752,6 +777,9 @@ export class TabGroupController {
 			const pinned = this.plugin.settings.pinnedTabsFirst
 				? new Set(leaves.filter(isPinned).map(id))
 				: new Set<string>();
+			for (const g of here) {
+				if (g.memberIds.some((m) => pinned.has(m))) this.lockSavedMembers(g);
+			}
 			const groupsHere = withoutMembers(
 				reconcileMembership(withoutMembers(here, pinned), prev, order).groups,
 				pinned,

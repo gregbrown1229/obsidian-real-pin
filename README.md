@@ -40,7 +40,7 @@ Keeps pinned tabs before all other tabs in every tab bar, like Chrome.
 - **Pin** a tab → it moves to the end of the pinned tabs. **Unpin** it → it moves just after them.
 - **Drag** freely within the pinned tabs or within the unpinned ones. A tab dropped across that boundary snaps back to it.
 - Turning it on sorts your open tabs right away. Applies to each split pane and popped-out window on its own; sidebars are left alone. Turning it off stops enforcing (it doesn't move anything back).
-- With **tab groups** on, pinned tabs can't be grouped (as in Chrome): pinning a grouped tab removes it from its group, and adding a pinned tab to a group unpins it.
+- With **tab groups** on, pinned tabs can't be grouped (as in Chrome): pinning a grouped tab removes it from its group, and adding a pinned tab to a group unpins it. The saved copy of a group keeps its pinned tabs: once this setting has ungrouped or unpinned one, later tab changes to the open group aren't synced to the saved group until you save it again.
 - Obsidian has no API for reordering tabs, so this uses the same guarded internal tab-strip calls tab groups already relies on, and does nothing if a future Obsidian removes them.
 
 ## Tab groups (Chrome-style)

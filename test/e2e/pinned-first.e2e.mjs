@@ -349,3 +349,116 @@ test("enabling the setting ungroups tabs that are already pinned", async () => {
 	assert.equal(r.order, "cabd", "enabling moves the pinned tab first");
 	assert.equal(r.members, "b", "and removes it from its group");
 });
+
+// Page-side: a fresh strip whose a…c are one saved group. Returns that group's
+// live id and library id, and `lib()` lists its saved tabs ("c*" = saved pinned).
+const savedGroup = (before = "") => `
+	await pf.reset(4);
+	pf.rp.settings.enableTabGroups = true;
+	pf.rp.tabGroups.apply();
+	const tg = pf.rp.tabGroups;
+	const g = tg.createGroup(['a', 'b', 'c'].map((n) => pf.tabs[n].id));
+	${before}
+	tg.saveGroup(g.id);
+	const savedId = pf.rp.getSavedGroups().find((s) => s.linkedLiveGroupId === g.id).id;
+	const lib = () => pf.rp.getSavedGroups().find((s) => s.id === savedId).members
+		.map((m) => m.viewState.state.file.replace('.md', '') + (m.pinned ? '*' : '')).join(' ');
+	const applyBoth = (on) => { pf.set(on); tg.apply(); };
+	const persisted = () => pf.sleep(700); // saved groups sync on a 400ms debounce
+	const closeGroup = async () => {
+		for (const n of ['a', 'b', 'c']) { pf.tabs[n].setPinned(false); pf.tabs[n].detach(); }
+		await persisted();
+	};
+`;
+
+test("enabling the setting keeps a pinned tab in its saved group", async () => {
+	const r = await page(`
+		${savedGroup("pf.tabs.c.setPinned(true);")}
+		const before = lib();
+		applyBoth(true);
+		await persisted();
+		const on = lib();
+		// Turning it off again, then touching the group, must not lose it either.
+		applyBoth(false);
+		tg.toggleCollapse(g.id);
+		await persisted();
+		return { before, on, off: lib() };
+	`);
+	assert.equal(r.before, "a b c*", "fixture: c is saved as pinned");
+	assert.equal(r.on, "a b c*", "ungrouping the pinned tab leaves the saved group whole");
+	assert.equal(r.off, "a b c*", "and it stays whole after the setting is turned off");
+});
+
+test("pinning a grouped tab keeps it in its saved group", async () => {
+	const r = await page(`
+		${savedGroup()}
+		applyBoth(true);
+		pf.tabs.c.setPinned(true);
+		await persisted();
+		const pinned = lib();
+		// Saving again is explicit, so it does take the group as it is now…
+		tg.saveGroup(g.id);
+		const resaved = lib();
+		// …and puts the two back in sync.
+		tg.addLeafToGroup(pf.tabs.d.id, g.id);
+		await persisted();
+		return { pinned, resaved, synced: lib() };
+	`);
+	assert.equal(r.pinned, "a b c*", "the saved group keeps the tab, now pinned");
+	assert.equal(r.resaved, "a b", "saving again replaces the saved tabs");
+	assert.equal(r.synced, "a b d", "and the saved group follows the open one again");
+});
+
+test("reopening a saved group keeps its saved pins", async () => {
+	const r = await page(`
+		${savedGroup("pf.tabs.c.setPinned(true);")}
+		await closeGroup();
+		applyBoth(true);
+		await tg.openSavedGroup(savedId);
+		await persisted();
+		const strip = pf.tabs.d.parent.children;
+		return { saved: lib(), anyPinned: strip.some((l) => l.getViewState().pinned) };
+	`);
+	assert.equal(r.anyPinned, false, "its tabs open unpinned, so they can be grouped");
+	assert.equal(r.saved, "a b c*", "but the saved group still remembers the pin");
+});
+
+test("with tab groups off, reopening a saved group still pins its tabs", async () => {
+	const r = await page(`
+		${savedGroup("pf.tabs.c.setPinned(true);")}
+		await closeGroup();
+		pf.rp.settings.enableTabGroups = false;
+		applyBoth(true);
+		await tg.openSavedGroup(savedId);
+		return await pf.until('cdab', 'd');
+	`);
+	assert.equal(r, "cdab", "c reopens pinned, so it sorts first");
+});
+
+test("adding a pinned tab to a group that's gone leaves it pinned", async () => {
+	const r = await page(`
+		await pf.reset(2);
+		pf.rp.settings.enableTabGroups = true;
+		pf.set(true);
+		pf.rp.tabGroups.apply();
+		pf.tabs.a.setPinned(true);
+		pf.rp.tabGroups.addLeafToGroup(pf.tabs.a.id, 'no-such-group');
+		return pf.tabs.a.getViewState().pinned === true;
+	`);
+	assert.equal(r, true, "nothing was grouped, so nothing is unpinned");
+});
+
+test("the setting isn't filed under another feature's heading", async () => {
+	const r = await page(`
+		app.setting.open();
+		app.setting.openTabById('real-pin');
+		await pf.sleep(200);
+		const items = [...app.setting.activeTab.containerEl.querySelectorAll('.setting-item')];
+		const at = items.findIndex((el) => el.textContent.includes('Keep pinned tabs first'));
+		const heading = items.slice(0, at).reverse().find((el) => el.classList.contains('setting-item-heading'));
+		app.setting.close();
+		return { at, heading: heading?.textContent ?? null };
+	`);
+	assert.ok(r.at >= 0, "the setting is listed");
+	assert.equal(r.heading, null, "it sits with the general pinned-tab settings");
+});

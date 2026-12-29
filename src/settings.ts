@@ -81,8 +81,8 @@ export class RealPinSettingTab extends PluginSettingTab {
 					}),
 			);
 
-		this.addCompactPinnedTabsSetting(containerEl);
 		this.addPinnedTabsFirstSetting(containerEl);
+		this.addCompactPinnedTabsSetting(containerEl);
 		this.addTabGroupsSetting(containerEl);
 	}
 

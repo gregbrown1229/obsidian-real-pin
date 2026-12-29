@@ -83,6 +83,12 @@ export interface SavedTabGroup {
 	updatedAt: number;
 	/** When set, this saved group mirrors a live group for auto-sync. */
 	linkedLiveGroupId?: string;
+	/**
+	 * Set when "Keep pinned tabs first" made the live group differ from this one
+	 * (it ungroups pinned tabs), so auto-sync must not write that back over
+	 * `members`. Cleared by saving explicitly or reopening the group whole.
+	 */
+	membersLocked?: boolean;
 }
 
 /** Build a `SavedMember` from a leaf's view state, dropping volatile fields. */
