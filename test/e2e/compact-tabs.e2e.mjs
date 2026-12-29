@@ -109,11 +109,21 @@ test("an unpinned tab is left full-size", async () => {
 });
 
 test("a compacted tab is clearly narrower than a full one", async () => {
-	const pinned = await readTab("pinned");
-	const unpinned = await readTab("unpinned");
+	// Obsidian animates a new tab open from near-zero width, so poll until the
+	// just-opened unpinned tab has outgrown the compacted one.
+	const { pinned, unpinned } = await obs.evalInApp(`
+		const widthOf = (leaf) => leaf.tabHeaderEl.getBoundingClientRect().width;
+		const read = () => ({ pinned: widthOf(window.__rp.pinned), unpinned: widthOf(window.__rp.unpinned) });
+		for (let i = 0; i < 50; i++) {
+			const { pinned, unpinned } = read();
+			if (pinned < unpinned) break;
+			await new Promise((r) => setTimeout(r, 50));
+		}
+		return read();
+	`);
 	assert.ok(
-		pinned.width < unpinned.width,
-		`compacted tab (${pinned.width}) should be narrower than a full tab (${unpinned.width})`,
+		pinned < unpinned,
+		`compacted tab (${pinned}) should be narrower than a full tab (${unpinned})`,
 	);
 });
 
