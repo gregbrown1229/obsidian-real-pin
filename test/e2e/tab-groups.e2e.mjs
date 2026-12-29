@@ -647,29 +647,80 @@ test("live groups are persisted so they survive a reload", async () => {
 	assert.equal(persisted.hasMembers, true, "its members are persisted");
 });
 
-test("saving a group then reopening it restores its tabs as a group", async () => {
+test("reopening a saved group whose live group is still open focuses it instead of duplicating", async () => {
+	// Regression guard for the duplicate-tabs bug: a saved group stays linked to
+	// the live group it came from. If that group is still on screen, "Open" must
+	// focus it, not open a second copy of every tab.
 	const r = await obs.evalInApp(`
 		const rp = window.__tg.rp;
 		rp.tabGroups.saveGroup(window.__tg.groupId);
 		await new Promise(r => setTimeout(r, 120));
 		const saved = rp.getSavedGroups();
-		const s = saved[saved.length - 1];
-		const savedCount = s.members.length;
+		const s = saved.find(x => x.linkedLiveGroupId === window.__tg.groupId) || saved[saved.length - 1];
+		const strip = window.__tg.a.tabHeaderEl.parentElement;
+		const countTabs = () => strip.querySelectorAll(':scope > .workspace-tab-header').length;
+		const groupsBefore = rp.tabGroups.getGroups().length;
+		const tabsBefore = countTabs();
 		await rp.tabGroups.openSavedGroup(s.id);
 		await new Promise(r => setTimeout(r, 350));
-		const reopened = rp.tabGroups.getGroups().find(g => g.name === s.name && g.id !== window.__tg.groupId);
 		return {
-			savedCount,
-			reopenedExists: !!reopened,
-			reopenedMembers: reopened ? reopened.memberIds.length : 0,
-			savedColor: s.color,
-			reopenedColor: reopened ? reopened.color : null,
+			savedCount: s.members.length,
+			groupsBefore,
+			groupsAfter: rp.tabGroups.getGroups().length,
+			tabsBefore,
+			tabsAfter: countTabs(),
+			sameNameGroups: rp.tabGroups.getGroups().filter(g => g.name === s.name).length,
 		};
 	`);
 	assert.ok(r.savedCount >= 2, "saved group captured its members");
-	assert.equal(r.reopenedExists, true, "reopening creates a live group with the saved name");
-	assert.equal(r.reopenedMembers, r.savedCount, "every member reopened");
-	assert.equal(r.reopenedColor, r.savedColor, "color preserved on reopen");
+	assert.equal(r.groupsAfter, r.groupsBefore, "no new live group is created when the group is already open");
+	assert.equal(r.tabsAfter, r.tabsBefore, "reopening an already-open group opens no duplicate tabs");
+	assert.equal(r.sameNameGroups, 1, "exactly one live group carries the saved name");
+});
+
+test("reopening a saved group after its tabs are closed restores it as a live group", async () => {
+	// The genuine restore path: once the linked live group is closed (and pruned),
+	// "Open" recreates the tabs and regroups them with the saved name and color.
+	const r = await obs.evalInApp(`
+		const app = window.app;
+		const rp = app.plugins.plugins['real-pin'];
+		const ensure = async (p) => app.vault.getAbstractFileByPath(p) || await app.vault.create(p, '# ' + p);
+		for (const p of ['rs-1.md','rs-2.md']) await ensure(p);
+		const open = async (p) => { const l = app.workspace.getLeaf('tab'); await l.openFile(app.vault.getAbstractFileByPath(p)); return l; };
+		const a = await open('rs-1.md'), b = await open('rs-2.md');
+		await new Promise(r => setTimeout(r, 150));
+		const g = rp.tabGroups.createGroup([a.id, b.id]);
+		await new Promise(r => setTimeout(r, 120));
+		rp.tabGroups.saveGroup(g.id);
+		await new Promise(r => setTimeout(r, 120));
+		const s = rp.getSavedGroups().find(x => x.linkedLiveGroupId === g.id);
+		const savedCount = s.members.length;
+		a.detach(); b.detach(); // close the live group's tabs -> it prunes
+		await new Promise(r => setTimeout(r, 350));
+		const liveGoneAfterClose = !rp.tabGroups.getGroups().find(x => x.id === g.id);
+		await rp.tabGroups.openSavedGroup(s.id);
+		await new Promise(r => setTimeout(r, 400));
+		const reopened = rp.tabGroups.getGroups().find(x => x.name === s.name);
+		const out = {
+			savedCount,
+			liveGoneAfterClose,
+			reopenedExists: !!reopened,
+			reopenedMembers: reopened ? reopened.memberIds.length : 0,
+			reopenedColor: reopened ? reopened.color : null,
+			savedColor: s.color,
+		};
+		// Cleanup: ungroup, close the reopened tabs, drop the saved entry.
+		if (reopened) rp.tabGroups.ungroup(reopened.id);
+		app.workspace.iterateAllLeaves(l => { const f = l.getViewState()?.state?.file; if (f === 'rs-1.md' || f === 'rs-2.md') l.detach(); });
+		rp.tabGroups.deleteSavedGroup(s.id);
+		await new Promise(r => setTimeout(r, 150));
+		return out;
+	`);
+	assert.ok(r.savedCount >= 2, "saved group captured its members");
+	assert.equal(r.liveGoneAfterClose, true, "closing all members prunes the live group");
+	assert.equal(r.reopenedExists, true, "reopening after close restores the group");
+	assert.equal(r.reopenedMembers, r.savedCount, "every saved member reopened");
+	assert.equal(r.reopenedColor, r.savedColor, "color preserved on restore");
 });
 
 test("the saved-groups panel lists saved groups", async () => {
@@ -679,6 +730,174 @@ test("the saved-groups panel lists saved groups", async () => {
 		return activeDocument.querySelectorAll('.real-pin-saved-group').length;
 	`);
 	assert.ok(rows >= 1, "panel renders at least one saved group");
+});
+
+test("deleting a saved group asks first, and cancelling keeps it", async () => {
+	// The library entry is the only copy and its menu item sits right below
+	// "Edit", so the delete gesture is easy to hit by mistake.
+	const r = await obs.evalInApp(`
+		const rp = window.__tg.rp;
+		const app = window.app;
+		const ensure = async (p) => app.vault.getAbstractFileByPath(p) || await app.vault.create(p, '# ' + p);
+		await ensure('del-1.md');
+		const leaf = app.workspace.getLeaf('tab');
+		await leaf.openFile(app.vault.getAbstractFileByPath('del-1.md'));
+		await new Promise(r => setTimeout(r, 150));
+		const g = rp.tabGroups.createGroup([leaf.id]);
+		await new Promise(r => setTimeout(r, 120));
+		rp.tabGroups.saveGroup(g.id);
+		await new Promise(r => setTimeout(r, 150));
+		const s = rp.getSavedGroups().find(x => x.linkedLiveGroupId === g.id);
+		const has = () => rp.getSavedGroups().some(x => x.id === s.id);
+
+		const dialog = () => [...activeDocument.querySelectorAll('.modal-container')]
+			.find(m => m.textContent.includes('Delete saved group')) || null;
+		const press = (label) => {
+			const m = dialog();
+			const b = m && [...m.querySelectorAll('button')].find(x => x.textContent === label);
+			if (b) b.click();
+		};
+
+		// Ask, then cancel -> the entry survives.
+		rp.tabGroups.confirmDeleteSavedGroup(s.id);
+		await new Promise(r => setTimeout(r, 250));
+		const asked = !!dialog();
+		const keptWhileOpen = has();
+		press('Cancel');
+		await new Promise(r => setTimeout(r, 200));
+		const keptAfterCancel = has();
+
+		// Ask again, then confirm -> the entry is gone.
+		rp.tabGroups.confirmDeleteSavedGroup(s.id);
+		await new Promise(r => setTimeout(r, 250));
+		press('Delete');
+		await new Promise(r => setTimeout(r, 250));
+		const goneAfterConfirm = !has();
+
+		rp.tabGroups.ungroup(g.id);
+		leaf.detach();
+		await new Promise(r => setTimeout(r, 150));
+		return { asked, keptWhileOpen, keptAfterCancel, goneAfterConfirm };
+	`);
+	assert.equal(r.asked, true, "deleting a saved group opens a confirmation");
+	assert.equal(r.keptWhileOpen, true, "nothing is deleted while the prompt is open");
+	assert.equal(r.keptAfterCancel, true, "cancelling keeps the saved group");
+	assert.equal(r.goneAfterConfirm, true, "confirming deletes it");
+});
+
+test("with the feature off, tab-group commands are unavailable and create no hidden state", async () => {
+	// Regression guard: the commands used to run regardless. "New tab group from
+	// active tab" pushed a group into the model that rendered nothing while the
+	// feature was off, then materialized the moment it was switched on.
+	// Tracks one dedicated tab of its own, so ambient groups left by other tests
+	// can't shift a global count out from under it.
+	const r = await obs.evalInApp(`
+		const app = window.app;
+		const rp = app.plugins.plugins['real-pin'];
+		const wasEnabled = rp.settings.enableTabGroups;
+		const ensure = async (p) => app.vault.getAbstractFileByPath(p) || await app.vault.create(p, '# ' + p);
+		await ensure('gc-1.md');
+		const leaf = app.workspace.getLeaf('tab');
+		await leaf.openFile(app.vault.getAbstractFileByPath('gc-1.md'));
+		await new Promise(r => setTimeout(r, 200));
+		const grouped = () => rp.tabGroups.getGroups().some(g => g.memberIds.includes(leaf.id));
+
+		rp.settings.enableTabGroups = false;
+		rp.tabGroups.apply();
+		await new Promise(r => setTimeout(r, 200));
+		app.workspace.setActiveLeaf(leaf, { focus: true });
+		await new Promise(r => setTimeout(r, 150));
+
+		// listCommands() is the set the command palette offers — an unavailable
+		// command is filtered out of it. (executeCommandById is NOT an availability
+		// signal: it returns true for "dispatched a command" either way, which is
+		// why we assert on the palette list and on the model instead.)
+		const listed = () => app.commands.listCommands().some(c => c.id === 'real-pin:new-tab-group');
+		const listedWhileOff = listed();
+		app.commands.executeCommandById('real-pin:new-tab-group');
+		await new Promise(r => setTimeout(r, 250));
+		const groupedWhileOff = grouped();
+
+		// The real tell: switching the feature back on must not surface a group
+		// that was conjured while it was off.
+		rp.settings.enableTabGroups = true;
+		rp.tabGroups.apply();
+		await new Promise(r => setTimeout(r, 300));
+		const groupedAfterReenable = grouped();
+
+		// And the command is offered again — and works — once the feature is on.
+		const listedWhenOn = listed();
+		app.workspace.setActiveLeaf(leaf, { focus: true });
+		await new Promise(r => setTimeout(r, 150));
+		app.commands.executeCommandById('real-pin:new-tab-group');
+		await new Promise(r => setTimeout(r, 300));
+		const groupedAfterRun = grouped();
+
+		const g = rp.tabGroups.getGroups().find(x => x.memberIds.includes(leaf.id));
+		if (g) rp.tabGroups.ungroup(g.id);
+		leaf.detach();
+		rp.settings.enableTabGroups = wasEnabled;
+		rp.tabGroups.apply();
+		await new Promise(r => setTimeout(r, 200));
+		return { listedWhileOff, listedWhenOn, groupedWhileOff, groupedAfterReenable, groupedAfterRun };
+	`);
+	assert.equal(r.listedWhileOff, false, "the command palette doesn't offer it while the feature is off");
+	assert.equal(r.groupedWhileOff, false, "no group is created while the feature is off");
+	assert.equal(r.groupedAfterReenable, false, "no phantom group materializes when the feature is switched on");
+	assert.equal(r.listedWhenOn, true, "the palette offers it again once the feature is on");
+	assert.equal(r.groupedAfterRun, true, "and it still groups the active tab normally");
+});
+
+test("the panel labels a non-file member readably and explains when the feature is off", async () => {
+	const r = await obs.evalInApp(`
+		const app = window.app;
+		const rp = app.plugins.plugins['real-pin'];
+		const wasEnabled = rp.settings.enableTabGroups;
+		rp.settings.enableTabGroups = true;
+		rp.tabGroups.apply();
+		await new Promise(r => setTimeout(r, 150));
+
+		// A tab with no file behind it — its saved member carries only a view type.
+		const leaf = app.workspace.getLeaf('tab');
+		await leaf.setViewState({ type: 'graph', active: true });
+		await new Promise(r => setTimeout(r, 300));
+		const g = rp.tabGroups.createGroup([leaf.id]);
+		await new Promise(r => setTimeout(r, 150));
+		rp.tabGroups.saveGroup(g.id);
+		await new Promise(r => setTimeout(r, 150));
+		const s = rp.getSavedGroups().find(x => x.linkedLiveGroupId === g.id);
+
+		await rp.activateSavedGroupsView();
+		await new Promise(r => setTimeout(r, 300));
+		const view = app.workspace.getLeavesOfType('real-pin-saved-groups')[0].view;
+		const panelText = () => view.contentEl.textContent;
+		const savedType = s.members[0].viewState.type;
+		const labels = panelText();
+
+		// Now turn the feature off and re-render: the panel must explain itself
+		// rather than leave the user at a dead end.
+		rp.settings.enableTabGroups = false;
+		rp.tabGroups.apply();
+		view.render();
+		await new Promise(r => setTimeout(r, 200));
+		const offText = panelText();
+
+		rp.settings.enableTabGroups = true;
+		rp.tabGroups.apply();
+		await new Promise(r => setTimeout(r, 150));
+		rp.tabGroups.ungroup(g.id);
+		rp.tabGroups.deleteSavedGroup(s.id);
+		leaf.detach();
+		rp.settings.enableTabGroups = wasEnabled;
+		rp.tabGroups.apply();
+		view.render();
+		await new Promise(r => setTimeout(r, 200));
+		return { savedType, labels, offText };
+	`);
+	assert.equal(r.savedType, "graph", "precondition: the member is stored as a bare view type");
+	assert.match(r.labels, /Graph/, "the panel shows a readable label, not the raw view type");
+	assert.doesNotMatch(r.labels, /(^|[^A-Za-z])graph([^A-Za-z]|$)/, "the raw lowercase token isn't shown");
+	assert.match(r.offText, /Tab groups are turned off/, "with the feature off the panel says so instead of dead-ending");
 });
 
 test("disabling the feature reverts every tab and removes chips", async () => {
