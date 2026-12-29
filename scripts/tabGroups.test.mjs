@@ -51,14 +51,15 @@ test("nextGroupName picks the lowest unused Group N", () => {
 	assert.equal(nextGroupName(["Group 1", "Group 3"]), "Group 2");
 });
 
-test("memberFromViewState keeps only type+state and the pin flag", () => {
-	const m = memberFromViewState(
-		{ type: "markdown", state: { file: "a.md", mode: "source" }, active: true },
-		true,
-	);
+test("memberFromViewState keeps only type+state", () => {
+	const m = memberFromViewState({
+		type: "markdown",
+		state: { file: "a.md", mode: "source" },
+		active: true,
+		pinned: true,
+	});
 	assert.deepEqual(m, {
 		viewState: { type: "markdown", state: { file: "a.md", mode: "source" } },
-		pinned: true,
 	});
 });
 

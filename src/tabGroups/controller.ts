@@ -24,6 +24,7 @@ import {
 } from "./overlay";
 import { ConfirmModal } from "../ConfirmModal";
 import { GroupEditModal, GroupSuggestModal } from "./modals";
+import { PinWatcher } from "../pinWatcher";
 import { isPinned, moveLeafToIndex } from "../workspaceTabs";
 import type { TabsInternal } from "../workspaceTabs";
 import { SavedGroupsView, VIEW_TYPE_SAVED_GROUPS } from "./SavedGroupsView";
@@ -77,6 +78,8 @@ export class TabGroupController {
 	/** Last reconciled strip order per container, to detect a drag. */
 	private prevOrder = new Map<WorkspaceParent, string[]>();
 	private observers: MutationObserver[] = [];
+	/** Pinning a tab ungroups it, so reconcile when any tab's pin changes. */
+	private readonly pins = new PinWatcher(() => this.schedule());
 	private scheduled: number | null = null;
 	private saveTimer: number | null = null;
 	/** Signature of the last persisted group state, to avoid redundant writes. */
@@ -279,12 +282,10 @@ export class TabGroupController {
 	}
 
 	/**
-	 * With "Keep pinned tabs first" on, a pinned tab can't be grouped (as in
-	 * Chrome), so explicitly grouping one unpins it; the sort then places it
-	 * first among the unpinned tabs.
+	 * A pinned tab can't be grouped (as in Chrome), so explicitly grouping one
+	 * unpins it.
 	 */
 	private unpinForGrouping(leafId: string): void {
-		if (!this.plugin.settings.pinnedTabsFirst) return;
 		const leaf = this.leafById(leafId);
 		if (leaf && isPinned(leaf)) leaf.setPinned(false);
 	}
@@ -300,24 +301,26 @@ export class TabGroupController {
 		g.memberIds = g.memberIds.filter((m) => m !== leafId);
 		this.groups = this.groups.filter((x) => x.memberIds.length > 0);
 
-		if (g.memberIds.length > 0) {
-			const leaf = this.leafById(leafId);
-			const order = leaf ? this.orderInParent(leaf) : null;
-			if (leaf && order) {
-				const removedPos = order.indexOf(leafId);
-				const memberPos = g.memberIds
-					.map((m) => order.indexOf(m))
-					.filter((i) => i >= 0);
-				const min = Math.min(...memberPos);
-				const max = Math.max(...memberPos);
-				// Only move when it's stranded *between* members; an edge tab is
-				// already outside the run.
-				if (memberPos.length > 0 && removedPos > min && removedPos < max) {
-					this.moveLeafAfter(leaf, order[max]);
-				}
-			}
-		}
+		const leaf = this.leafById(leafId);
+		if (leaf) this.ejectFromRun(leaf, g);
 		this.reconcile();
+	}
+
+	/**
+	 * If non-member `leaf` is stranded *between* `group`'s tabs, move it just past
+	 * them. A tab at the edge is already outside the run and stays put.
+	 */
+	private ejectFromRun(leaf: WorkspaceLeaf, group: TabGroup): void {
+		const order = this.orderInParent(leaf);
+		if (!order) return;
+		const pos = order.indexOf(id(leaf));
+		const memberPos = group.memberIds
+			.map((m) => order.indexOf(m))
+			.filter((i) => i >= 0);
+		const last = Math.max(...memberPos);
+		if (pos > Math.min(...memberPos) && pos < last) {
+			this.moveLeafAfter(leaf, order[last]);
+		}
 	}
 
 	/** Add our grouping items to a tab's native right-click menu. */
@@ -402,7 +405,6 @@ export class TabGroupController {
 		const existing = saved.find((s) => s.linkedLiveGroupId === g.id);
 		if (existing) {
 			existing.members = members;
-			existing.membersLocked = false;
 			existing.name = g.name;
 			existing.color = g.color;
 			existing.updatedAt = now;
@@ -460,12 +462,6 @@ export class TabGroupController {
 			}
 		}
 
-		// Pinned tabs can't be grouped while "Keep pinned tabs first" is on, so
-		// they open unpinned; lock the saved copy so it still remembers the pins.
-		const { enableTabGroups, pinnedTabsFirst } = this.plugin.settings;
-		const dropPins = enableTabGroups && pinnedTabsFirst;
-		saved.membersLocked = dropPins && saved.members.some((m) => m.pinned);
-
 		const newIds: string[] = [];
 		for (const member of saved.members) {
 			let leaf: WorkspaceLeaf;
@@ -479,7 +475,6 @@ export class TabGroupController {
 				type: member.viewState.type,
 				state: member.viewState.state,
 			});
-			if (member.pinned && !dropPins) leaf.setPinned(true);
 			newIds.push(id(leaf));
 		}
 		if (newIds.length === 0) return;
@@ -558,7 +553,6 @@ export class TabGroupController {
 		const members = this.snapshotMembers(live);
 		if (members.length === 0) return;
 		s.members = members;
-		s.membersLocked = false;
 		s.name = live.name;
 		s.color = live.color;
 		s.updatedAt = Date.now();
@@ -574,10 +568,7 @@ export class TabGroupController {
 			if (!leaf) continue;
 			const vs = leaf.getViewState();
 			members.push(
-				memberFromViewState(
-					{ type: vs.type, state: vs.state },
-					vs.pinned ?? false,
-				),
+				memberFromViewState({ type: vs.type, state: vs.state }),
 			);
 		}
 		return members;
@@ -704,34 +695,15 @@ export class TabGroupController {
 			if (!s.linkedLiveGroupId) continue;
 			const live = this.groups.find((g) => g.id === s.linkedLiveGroupId);
 			if (!live) continue;
-			if (!s.membersLocked) {
-				const members = this.snapshotMembers(live);
-				if (members.length === 0) continue;
-				s.members = members;
-			}
+			const members = this.snapshotMembers(live);
+			if (members.length === 0) continue;
+			s.members = members;
 			s.name = live.name;
 			s.color = live.color;
 			s.updatedAt = Date.now();
 			changed = true;
 		}
 		return changed;
-	}
-
-	/**
-	 * "Keep pinned tabs first" is about to ungroup some of `group`'s tabs. That's
-	 * the setting's doing, not an edit to the group, so take one last snapshot of
-	 * the whole group into its linked saved entry and stop syncing members there.
-	 */
-	private lockSavedMembers(group: TabGroup): void {
-		const saved = this.plugin.getSavedGroups();
-		const s = saved.find((x) => x.linkedLiveGroupId === group.id);
-		if (!s || s.membersLocked) return;
-		const members = this.snapshotMembers(group);
-		if (members.length > 0) s.members = members;
-		s.membersLocked = true;
-		s.updatedAt = Date.now();
-		void this.plugin.saveSavedGroups(saved);
-		this.refreshSavedView();
 	}
 
 	private reconcile(): void {
@@ -754,6 +726,8 @@ export class TabGroupController {
 			else byContainer.set(parent, [leaf]);
 		});
 
+		this.pins.watch([...byContainer.values()].flat());
+
 		const newTagged = new Set<HTMLElement>();
 		const seenGroupIds = new Set<string>();
 		const strips: HTMLElement[] = [];
@@ -770,16 +744,11 @@ export class TabGroupController {
 				g.memberIds.some((m) => headerById.has(m)),
 			);
 			const prev = this.prevOrder.get(parent) ?? order;
-			// With "Keep pinned tabs first" on, pinned tabs can't be grouped (as
-			// in Chrome). Drop them before inferring membership, so a pinned tab
-			// sorted out of its group's run isn't read as a drag, and after, so a
-			// pinned tab can never join one.
-			const pinned = this.plugin.settings.pinnedTabsFirst
-				? new Set(leaves.filter(isPinned).map(id))
-				: new Set<string>();
-			for (const g of here) {
-				if (g.memberIds.some((m) => pinned.has(m))) this.lockSavedMembers(g);
-			}
+			// Pinned tabs are never grouped (as in Chrome). Drop them before
+			// inferring membership, so a pinned tab sorted out of its group's run
+			// isn't read as a drag, and after, so a pinned tab can never join one.
+			const pinnedLeaves = leaves.filter(isPinned);
+			const pinned = new Set(pinnedLeaves.map(id));
 			const groupsHere = withoutMembers(
 				reconcileMembership(withoutMembers(here, pinned), prev, order).groups,
 				pinned,
@@ -790,6 +759,10 @@ export class TabGroupController {
 				.filter((g) => !stale.has(g))
 				.concat(groupsHere);
 			this.prevOrder.set(parent, order);
+			// Rightmost first, so several ejected from one run keep their order.
+			for (const leaf of pinnedLeaves.reverse()) {
+				groupsHere.forEach((g) => this.ejectFromRun(leaf, g));
+			}
 
 			this.renderStrip(strip, order, headerById, groupsHere, newTagged, seenGroupIds);
 		}
@@ -1148,6 +1121,7 @@ export class TabGroupController {
 	// --- teardown ------------------------------------------------------------
 
 	clear(): void {
+		this.pins.clear();
 		this.cancelScheduled();
 		this.disconnectObservers();
 		this.draggingGroupId = null;

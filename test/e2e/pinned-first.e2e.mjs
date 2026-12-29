@@ -329,110 +329,100 @@ test("with tab groups on, adding a pinned tab to a group unpins it", async () =>
 	assert.equal(r.order, "abcd", "and sits next to the group's other tab");
 });
 
-test("enabling the setting ungroups tabs that are already pinned", async () => {
-	const r = await page(`
-		const membersOf = ${members};
-		await pf.reset(4);
-		pf.rp.settings.enableTabGroups = true;
-		pf.rp.tabGroups.apply();
-		const g = pf.rp.tabGroups.createGroup([pf.tabs.b.id, pf.tabs.c.id]);
-		pf.tabs.c.setPinned(true); // setting off: c stays put, grouped
-		await pf.sleep(300);
-		const before = { order: pf.order(), members: membersOf(g.id) };
-		// What the settings toggle does.
-		pf.set(true);
-		pf.rp.tabGroups.apply();
-		for (let i = 0; i < 40 && membersOf(g.id) !== 'b'; i++) await pf.sleep(50);
-		return { before, order: pf.order(), members: membersOf(g.id) };
-	`);
-	assert.deepEqual(r.before, { order: "abcd", members: "bc" }, "fixture: a pinned member, setting off");
-	assert.equal(r.order, "cabd", "enabling moves the pinned tab first");
-	assert.equal(r.members, "b", "and removes it from its group");
-});
-
-// Page-side: a fresh strip whose a…c are one saved group. Returns that group's
-// live id and library id, and `lib()` lists its saved tabs ("c*" = saved pinned).
-const savedGroup = (before = "") => `
+// Pinned tabs are never part of a tab group, whether or not "Keep pinned tabs
+// first" is on. With it off nothing sorts them, so they stay where they are
+// unless that would leave them inside a group's run.
+const grouped = (names, first = false) => `
+	const membersOf = ${members};
 	await pf.reset(4);
-	pf.rp.settings.enableTabGroups = true;
-	pf.rp.tabGroups.apply();
 	const tg = pf.rp.tabGroups;
-	const g = tg.createGroup(['a', 'b', 'c'].map((n) => pf.tabs[n].id));
-	${before}
-	tg.saveGroup(g.id);
-	const savedId = pf.rp.getSavedGroups().find((s) => s.linkedLiveGroupId === g.id).id;
-	const lib = () => pf.rp.getSavedGroups().find((s) => s.id === savedId).members
-		.map((m) => m.viewState.state.file.replace('.md', '') + (m.pinned ? '*' : '')).join(' ');
-	const applyBoth = (on) => { pf.set(on); tg.apply(); };
-	const persisted = () => pf.sleep(700); // saved groups sync on a 400ms debounce
-	const closeGroup = async () => {
-		for (const n of ['a', 'b', 'c']) { pf.tabs[n].setPinned(false); pf.tabs[n].detach(); }
-		await persisted();
+	pf.rp.settings.enableTabGroups = true;
+	pf.set(${first});
+	tg.apply();
+	const g = tg.createGroup(${JSON.stringify(names)}.map((n) => pf.tabs[n].id));
+	await pf.sleep(150);
+	const untilMembers = async (want) => {
+		for (let i = 0; i < 40 && membersOf(g.id) !== want; i++) await pf.sleep(50);
+		await pf.sleep(150);
+		return { members: membersOf(g.id), order: pf.order() };
 	};
 `;
 
-test("enabling the setting keeps a pinned tab in its saved group", async () => {
+test("with the setting off, pinning a grouped tab still ungroups it", async () => {
 	const r = await page(`
-		${savedGroup("pf.tabs.c.setPinned(true);")}
-		const before = lib();
-		applyBoth(true);
-		await persisted();
-		const on = lib();
-		// Turning it off again, then touching the group, must not lose it either.
-		applyBoth(false);
-		tg.toggleCollapse(g.id);
-		await persisted();
-		return { before, on, off: lib() };
+		${grouped(["a", "b", "c"])}
+		pf.tabs.b.setPinned(true); // from the middle: moves out of the run
+		const middle = await untilMembers('ac');
+		pf.tabs.a.setPinned(true); // from the edge: stays put
+		const edge = await untilMembers('c');
+		return { middle, edge };
 	`);
-	assert.equal(r.before, "a b c*", "fixture: c is saved as pinned");
-	assert.equal(r.on, "a b c*", "ungrouping the pinned tab leaves the saved group whole");
-	assert.equal(r.off, "a b c*", "and it stays whole after the setting is turned off");
+	assert.deepEqual(r.middle, { members: "ac", order: "acbd" }, "it moves just past the group");
+	assert.deepEqual(r.edge, { members: "c", order: "acbd" }, "an edge tab needn't move");
 });
 
-test("pinning a grouped tab keeps it in its saved group", async () => {
+test("with the setting off, a pinned tab dropped inside a group doesn't join it", async () => {
 	const r = await page(`
-		${savedGroup()}
-		applyBoth(true);
-		pf.tabs.c.setPinned(true);
-		await persisted();
-		const pinned = lib();
-		// Saving again is explicit, so it does take the group as it is now…
-		tg.saveGroup(g.id);
-		const resaved = lib();
-		// …and puts the two back in sync.
+		${grouped(["a", "b", "c"])}
+		pf.tabs.d.setPinned(true);
+		pf.drag('d', 1);
+		await pf.until('abcd');
+		return { ...(await untilMembers('abc')), pinned: pf.tabs.d.getViewState().pinned };
+	`);
+	assert.deepEqual(r, { members: "abc", order: "abcd", pinned: true });
+});
+
+test("with the setting off, adding a pinned tab to a group unpins it", async () => {
+	const r = await page(`
+		${grouped(["a", "b"])}
+		pf.tabs.d.setPinned(true);
 		tg.addLeafToGroup(pf.tabs.d.id, g.id);
-		await persisted();
-		return { pinned, resaved, synced: lib() };
+		return { ...(await untilMembers('abd')), pinned: pf.tabs.d.getViewState().pinned === true };
 	`);
-	assert.equal(r.pinned, "a b c*", "the saved group keeps the tab, now pinned");
-	assert.equal(r.resaved, "a b", "saving again replaces the saved tabs");
-	assert.equal(r.synced, "a b d", "and the saved group follows the open one again");
+	assert.deepEqual(r, { members: "abd", order: "abdc", pinned: false });
 });
 
-test("reopening a saved group keeps its saved pins", async () => {
+test("turning tab groups on ungroups tabs pinned while they were off", async () => {
 	const r = await page(`
-		${savedGroup("pf.tabs.c.setPinned(true);")}
-		await closeGroup();
-		applyBoth(true);
-		await tg.openSavedGroup(savedId);
-		await persisted();
-		const strip = pf.tabs.d.parent.children;
-		return { saved: lib(), anyPinned: strip.some((l) => l.getViewState().pinned) };
-	`);
-	assert.equal(r.anyPinned, false, "its tabs open unpinned, so they can be grouped");
-	assert.equal(r.saved, "a b c*", "but the saved group still remembers the pin");
-});
-
-test("with tab groups off, reopening a saved group still pins its tabs", async () => {
-	const r = await page(`
-		${savedGroup("pf.tabs.c.setPinned(true);")}
-		await closeGroup();
+		${grouped(["a", "b", "c", "d"])}
 		pf.rp.settings.enableTabGroups = false;
-		applyBoth(true);
-		await tg.openSavedGroup(savedId);
-		return await pf.until('cdab', 'd');
+		tg.apply();
+		pf.tabs.b.setPinned(true);
+		pf.tabs.c.setPinned(true);
+		pf.rp.settings.enableTabGroups = true;
+		tg.apply();
+		return await untilMembers('ad');
 	`);
-	assert.equal(r, "cdab", "c reopens pinned, so it sorts first");
+	assert.deepEqual(r, { members: "ad", order: "adbc" }, "they leave the run in their own order");
+});
+
+test("a saved group never holds pinned tabs", async () => {
+	const r = await page(`
+		${grouped(["a", "b", "c"])}
+		tg.saveGroup(g.id);
+		const saved = pf.rp.getSavedGroups().find((s) => s.linkedLiveGroupId === g.id);
+		const lib = () => pf.rp.getSavedGroups().find((s) => s.id === saved.id).members
+			.map((m) => m.viewState.state.file.replace('.md', '')).join('');
+		const before = lib();
+		pf.tabs.c.setPinned(true);
+		await untilMembers('ab');
+		await pf.sleep(600); // saved groups sync on a 400ms debounce
+		const after = lib();
+
+		// An entry saved by an older version can still carry a pin; it opens unpinned.
+		saved.members[0].pinned = true;
+		pf.tabs.a.detach(); pf.tabs.b.detach();
+		await pf.sleep(300);
+		await tg.openSavedGroup(saved.id);
+		await pf.sleep(300);
+		const live = tg.getGroups().find((x) => x.id === saved.linkedLiveGroupId);
+		const pins = pf.tabs.d.parent.children.filter((l) => l.getViewState().pinned).length;
+		return { before, after, reopened: live?.memberIds.length, pins };
+	`);
+	assert.equal(r.before, "abc", "fixture: all three are saved");
+	assert.equal(r.after, "ab", "pinning a tab takes it out of the saved group too");
+	assert.equal(r.reopened, 2, "both saved tabs reopen grouped");
+	assert.equal(r.pins, 1, "only c, pinned by hand, is pinned");
 });
 
 test("adding a pinned tab to a group that's gone leaves it pinned", async () => {

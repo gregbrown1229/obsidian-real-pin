@@ -93,7 +93,7 @@ regressions:
   `no-unsupported-api` enforces this.
 - **Pinning fires only the per-leaf `pinned-change` event**, never
   `layout-change` (`setPinned` just calls `requestSaveLayout`). To react to
-  pin/unpin, listen on each leaf. Opening, closing and reordering tabs *do* fire
+  pin/unpin, listen on each leaf (`src/pinWatcher.ts`). Opening, closing and reordering tabs *do* fire
   `layout-change` (debounced, async).
 - **Reorder tabs only through `moveLeafToIndex`** (`src/workspaceTabs.ts`). Raw
   `removeChild`/`insertChild` don't keep the strip's `currentTab` in step, so a

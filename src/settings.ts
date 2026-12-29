@@ -27,7 +27,7 @@ export interface RealPinSettings {
 	 * When true, every main-area tab strip keeps its pinned tabs before all
 	 * other tabs, like Chrome: pinning moves a tab to the end of the pinned
 	 * block, unpinning moves it just after, and a drag across the boundary snaps
-	 * back. With tab groups on, pinned tabs can't be grouped.
+	 * back.
 	 */
 	pinnedTabsFirst: boolean;
 
@@ -93,8 +93,7 @@ export class RealPinSettingTab extends PluginSettingTab {
 				"Like Chrome, pinned tabs always sit before all other tabs in each tab " +
 					"bar. Pinning a tab moves it to the end of the pinned tabs; unpinning " +
 					"moves it just after them. A tab dragged across that boundary snaps " +
-					"back. With tab groups on, pinning a grouped tab removes it from its " +
-					"group. Takes effect immediately.",
+					"back. Takes effect immediately.",
 			)
 			.addToggle((toggle) =>
 				toggle
@@ -102,9 +101,7 @@ export class RealPinSettingTab extends PluginSettingTab {
 					.onChange(async (value) => {
 						this.plugin.settings.pinnedTabsFirst = value;
 						await this.plugin.saveSettings();
-						// Sort existing tabs now, then ungroup any pinned members.
 						this.plugin.pinnedTabsFirst.apply();
-						this.plugin.tabGroups.apply();
 					}),
 			);
 	}
@@ -117,7 +114,8 @@ export class RealPinSettingTab extends PluginSettingTab {
 			.setDesc(
 				"Organize tabs into named, colored, collapsible Chrome-style groups in the " +
 					"tab bar. Right-click a tab to group it (or use the commands / group chip " +
-					"menu), then drag tabs in or out. Saved groups live in the sidebar panel. " +
+					"menu), then drag tabs in or out. Pinned tabs can't be grouped: pinning a " +
+					"grouped tab removes it from its group. Saved groups live in the sidebar panel. " +
 					"Takes effect immediately.",
 			)
 			.addToggle((toggle) =>

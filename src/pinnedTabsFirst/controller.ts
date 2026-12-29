@@ -1,5 +1,5 @@
-import type { EventRef, WorkspaceLeaf } from "obsidian";
 import type RealPinPlugin from "../main";
+import { PinWatcher } from "../pinWatcher";
 import { isPinned, moveLeafToIndex } from "../workspaceTabs";
 import type { TabsInternal } from "../workspaceTabs";
 import { pinnedFirstOrder, planMoves } from "./model";
@@ -21,8 +21,7 @@ import { pinnedFirstOrder, planMoves } from "./model";
  */
 export class PinnedTabsFirst {
 	private readonly plugin: RealPinPlugin;
-	/** Tabs whose `pinned-change` we listen to, so each can be released. */
-	private readonly watched = new Map<WorkspaceLeaf, EventRef>();
+	private readonly pins = new PinWatcher(() => this.apply());
 
 	constructor(plugin: RealPinPlugin) {
 		this.plugin = plugin;
@@ -33,7 +32,7 @@ export class PinnedTabsFirst {
 		this.plugin.registerEvent(
 			this.plugin.app.workspace.on("layout-change", () => this.apply()),
 		);
-		this.plugin.register(() => this.unwatchAll());
+		this.plugin.register(() => this.pins.clear());
 		this.apply();
 	}
 
@@ -46,36 +45,8 @@ export class PinnedTabsFirst {
 		if (!this.plugin.settings.pinnedTabsFirst) return;
 		for (const strip of this.strips()) {
 			this.sortStrip(strip);
-			strip.children?.forEach((leaf) => this.watch(leaf));
+			this.pins.watch(strip.children ?? []);
 		}
-		this.pruneWatched();
-	}
-
-	private onPinnedChange(): void {
-		if (!this.plugin.settings.pinnedTabsFirst) return;
-		this.apply();
-		// Pinned tabs can't be grouped; a pin that needs no move fires no
-		// `layout-change`, so tell tab groups directly.
-		this.plugin.tabGroups.apply();
-	}
-
-	private watch(leaf: WorkspaceLeaf): void {
-		if (this.watched.has(leaf)) return;
-		this.watched.set(leaf, leaf.on("pinned-change", () => this.onPinnedChange()));
-	}
-
-	/** Release closed tabs (a detached leaf has no parent). */
-	private pruneWatched(): void {
-		for (const [leaf, ref] of this.watched) {
-			if (leaf.parent) continue;
-			leaf.offref(ref);
-			this.watched.delete(leaf);
-		}
-	}
-
-	private unwatchAll(): void {
-		for (const [leaf, ref] of this.watched) leaf.offref(ref);
-		this.watched.clear();
 	}
 
 	private sortStrip(strip: TabsInternal): void {
