@@ -70,7 +70,6 @@ export interface SerializableViewState {
 /** One saved tab: enough to reopen it later via `leaf.setViewState()`. */
 export interface SavedMember {
 	viewState: SerializableViewState;
-	pinned: boolean;
 }
 
 /** A persisted group library entry (Chrome's "saved group"). */
@@ -88,11 +87,9 @@ export interface SavedTabGroup {
 /** Build a `SavedMember` from a leaf's view state, dropping volatile fields. */
 export function memberFromViewState(
 	viewState: SerializableViewState,
-	pinned: boolean,
 ): SavedMember {
 	return {
 		viewState: { type: viewState.type, state: viewState.state },
-		pinned,
 	};
 }
 
@@ -112,6 +109,23 @@ export function groupOfMap(groups: readonly TabGroup[]): Map<string, string> {
 		for (const id of g.memberIds) map.set(id, g.id);
 	}
 	return map;
+}
+
+/**
+ * `groups` with the `drop` leaf ids removed from membership; groups left empty
+ * are dropped. Pure: unchanged groups are returned as-is, changed ones copied.
+ */
+export function withoutMembers(
+	groups: readonly TabGroup[],
+	drop: ReadonlySet<string>,
+): TabGroup[] {
+	const out: TabGroup[] = [];
+	for (const g of groups) {
+		const memberIds = g.memberIds.filter((m) => !drop.has(m));
+		if (memberIds.length === g.memberIds.length) out.push(g);
+		else if (memberIds.length > 0) out.push({ ...g, memberIds });
+	}
+	return out;
 }
 
 function arraysEqual(a: readonly string[], b: readonly string[]): boolean {

@@ -33,6 +33,15 @@ Shrinks every pinned tab to just its icon, so a row of pinned tabs reads as a co
 - Works in popped-out windows too. Takes effect immediately — no reload needed. Turning it off (or disabling Real Pin) restores every tab.
 - Use the **Compact tab width** slider in settings to choose how narrow a compacted tab gets (it drives the `--real-pin-compact-tab-width` CSS variable, default `72px`). Obsidian grows tabs to fill the bar and won't size them to their content, so the width is a cap rather than a true shrink-to-fit.
 
+**Keep pinned tabs first** (default: off)
+
+Keeps pinned tabs before all other tabs in every tab bar, like Chrome.
+
+- **Pin** a tab → it moves to the end of the pinned tabs. **Unpin** it → it moves just after them.
+- **Drag** freely within the pinned tabs or within the unpinned ones. A tab dropped across that boundary snaps back to it.
+- Turning it on sorts your open tabs right away. Applies to each split pane and popped-out window on its own; sidebars are left alone. Turning it off stops enforcing (it doesn't move anything back).
+- Obsidian has no API for reordering tabs, so this uses the same guarded internal tab-strip calls tab groups already relies on, and does nothing if a future Obsidian removes them.
+
 ## Tab groups (Chrome-style)
 
 Organize tabs into named, colored, collapsible groups **inside the single tab bar** — like Google Chrome's tab groups — and save groups to reopen later.
@@ -41,6 +50,7 @@ Opt-in: turn on **Settings → Real Pin → Enable tab groups** (off by default)
 
 - **Make a group** — **right-click a tab → Add tab to new group** or **Add tab to existing group…** (also **Remove tab from group**). Or use the commands **New tab group from active tab** / **Add active tab to group**. A colored chip appears in the tab bar before the group's tabs, which share a colored band.
 - **Drag to group** — Obsidian already lets you drag a tab along the bar. Membership only changes on an unambiguous move: drop a tab **between** a group's tabs to add it, or drag a member fully **out** of the run to remove it. Dropping at a group's outer edge leaves the tab where it is — to add a tab at an edge, use the right-click menu. (We read the native reorder and update membership — no custom drag layer, no position guessing.)
+- **Pinned tabs stay out** — as in Chrome, a pinned tab is never part of a group. Pinning a grouped tab removes it from the group (and from the group's saved copy, while the two are in sync); adding a pinned tab to a group unpins it.
 - **Reorder groups** — drag a group's chip to move the whole group along the bar as one block. An insertion line marks where it will land — only ever *between* groups and ungrouped tabs, snapping to a whole group's edge (never between its tabs) and flipping once at the group's midpoint. Drop and it lands before or after that group as a unit — groups reorder *around* each other and never split or merge.
 - **Collapse / expand** — click the group chip (collapsed shows just the chip; the member tabs hide). Focusing any tab in a collapsed group expands it again.
 - **Self-tidying** — closing a group's last tab removes the group.
@@ -76,7 +86,7 @@ Every change ships production-ready — see [CONTRIBUTING.md](CONTRIBUTING.md) f
 
 ### End-to-end tests
 
-`npm run test:e2e` drives the compact-pinned-tabs feature in a **real, headless Obsidian** — the automated form of manually pinning tabs in the app. It launches a sandboxed Obsidian via [`obsidian-launcher`](https://www.npmjs.com/package/obsidian-launcher) and drives the renderer over the Chrome DevTools Protocol (Obsidian's packaged-Electron build blocks Playwright, so we use raw CDP, as the Obsidian CLI and WebdriverIO do). It asserts the real behavior: pinning shrinks a tab and hides its title, an unpinned tab is untouched, pin/unpin is reactive, the width slider drives the cap, and the toggle fully reverts.
+`npm run test:e2e` drives the plugin's features (close confirmation, compact pinned tabs, keep pinned tabs first, tab groups) in a **real, headless Obsidian** — the automated form of manually pinning tabs in the app. It launches a sandboxed Obsidian via [`obsidian-launcher`](https://www.npmjs.com/package/obsidian-launcher) and drives the renderer over the Chrome DevTools Protocol (Obsidian's packaged-Electron build blocks Playwright, so we use raw CDP, as the Obsidian CLI and WebdriverIO do). It asserts the real behavior: e.g. pinning shrinks a tab and hides its title, pinned tabs are kept first across pin/unpin/drag in every pane, groups tag and reorder their tabs, and every toggle fully reverts.
 
 ```bash
 npm run build         # the test installs the built plugin, so build first
